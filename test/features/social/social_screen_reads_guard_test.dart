@@ -5,8 +5,16 @@ import 'package:flutter_test/flutter_test.dart';
 /// Source guards for the Social read fixes (feature audit batch 1, group C).
 /// The emulator read-counter journeys cover the runtime behavior.
 void main() {
-  final source =
-      File('lib/features/social/social_screen.dart').readAsStringSync();
+  // The screen and its part files are one library, so they are read together.
+  final parts = Directory('lib/features/social/social')
+      .listSync()
+      .whereType<File>()
+      .toList()
+    ..sort((a, b) => a.path.compareTo(b.path));
+  final source = [
+    File('lib/features/social/social_screen.dart'),
+    ...parts,
+  ].map((file) => file.readAsStringSync()).join('\n');
 
   test('B1-05: no card builder reads a publicProfiles doc inline', () {
     expect(source.contains("collection('publicProfiles').doc("), isFalse);
