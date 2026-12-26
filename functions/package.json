@@ -1,0 +1,17 @@
+{
+  "name": "alsheikh-functions",
+  "description": "Cloud Functions for AlSheikh App",
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "serve": "firebase emulators:start --only functions",
+    "deploy": "firebase deploy --only functions"
+  },
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "agora-token": "^2.0.7",
+    "firebase-admin": "^14.5.1",
+    "firebase-functions": "^7.4.0"
+  }
+}

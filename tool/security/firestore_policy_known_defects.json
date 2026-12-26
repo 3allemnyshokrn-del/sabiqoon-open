@@ -1,0 +1,5 @@
+{
+  "description": "Explicit unresolved policy violations, never authorization requirements. Strict mode must fail until fixed. Do not automatically refresh this list from test output.",
+  "baselineCommit": "c5b761001078d8fc050804619b3275aaa42a5732",
+  "cases": {}
+}

@@ -1,0 +1,1642 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Function to check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Function to check if the user is an admin
+    function isAdmin() {
+      // Admin authority is issued by a trusted Firebase Admin SDK process.
+      // The protected profile role is also checked so demotion takes effect
+      // before an already-issued ID token naturally refreshes.
+      return isAuthenticated() && request.auth.token.get('admin', false) == true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin';
+    }
+
+    function isValidUid(uid) {
+      return uid is string && uid.size() > 0 && uid.size() <= 128;
+    }
+
+    function hasValidUids(firstUid, secondUid) {
+      return isValidUid(firstUid) && isValidUid(secondUid);
+    }
+
+    function isOptionalUid(uid) {
+      return uid == null || uid == '' || isValidUid(uid);
+    }
+
+    function isCurrentAssistant(studentUid, assistantUid) {
+      return assistantUid in
+        get(/databases/$(database)/documents/users/$(studentUid)).data.get('assistants', []);
+    }
+
+    function canAccessPlan(studentUid) {
+      return isAuthenticated() && (request.auth.uid == studentUid || isAdmin() ||
+        (hasValidUids(studentUid, request.auth.uid) &&
+         isCurrentAssistant(studentUid, request.auth.uid)));
+    }
+
+    function validPlanDay(day) {
+      return day is string &&
+        day.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function hasCurrentChatTerms(agreement) {
+      return agreement != null && agreement.get('version', 0) == 1;
+    }
+
+    function canReadChat() {
+      let agreement = get(/databases/$(database)/documents/users/$(request.auth.uid)/agreements/sessionChat).data;
+      return hasCurrentChatTerms(agreement);
+    }
+
+    function hasAcceptedChatTerms() {
+      let agreement = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/agreements/sessionChat).data;
+      return hasCurrentChatTerms(agreement);
+    }
+
+    function chatContactAllowed(recipientUid) {
+      let senderUid = request.auth.uid;
+      return recipientUid == '' || recipientUid == null || recipientUid == senderUid ||
+        (recipientUid is string &&
+         !existsAfter(/databases/$(database)/documents/users/$(senderUid)/blockedUsers/$(recipientUid)) &&
+         !existsAfter(/databases/$(database)/documents/users/$(recipientUid)/blockedUsers/$(senderUid)));
+    }
+
+    function validChatMessage() {
+      let message = request.resource.data;
+      return message.keys().hasOnly(['senderUid', 'text', 'createdAt']) &&
+        message.senderUid == request.auth.uid && message.text is string &&
+        message.text.size() > 0 && message.text.size() <= 2000 && message.createdAt == request.time;
+    }
+
+    // Boards: Read for all authenticated, write for admins only
+    match /boards/{boardId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // Tadabbur answer keys must never be readable by competition participants.
+    // They are intentionally stored separately from the public board content;
+    // trusted Functions use the Admin SDK, while board editors require the
+    // same verified admin claim and protected profile role as other content.
+    match /tadabburAnswerKeys/{boardId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Reciters: Read for all authenticated, write for admins only
+    match /reciters/{reciterId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /feedbacks/{feedbackId} {
+      // All client submissions go through submitFeedback so auth, App Check,
+      // server-derived identity, input validation, and rate limits are enforced.
+      // Legacy clients must update before they can submit feedback.
+      allow create: if false;
+      allow update: if false;
+      allow read, delete: if isAdmin();
+    }
+
+    match /publicProfiles/{uid} {
+      allow get: if isAuthenticated();
+      // Bounded lists only (uid whereIn chunks and the username prefix search
+      // both use limit 10). Blocks bulk enumeration of profiles.
+      allow list: if isAuthenticated() && request.query.limit <= 10;
+      allow write: if false;
+    }
+
+    match /profileUsernames/{key} {
+      allow read, write: if false;
+    }
+
+    // Users: read for self, for the student's assistants (list queries on
+    // assistants array-contains uid), or admins. Other users' public identity
+    // comes from publicProfiles. Username changes use saveAccountProfile.
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (
+        request.auth.uid == userId ||
+        request.auth.uid in resource.data.get('assistants', []) ||
+        isAdmin()
+      );
+      function accountProfileWritable() {
+        return !exists(/databases/$(database)/documents/accountDeletionFences/$(userId));
+      }
+      function relationshipRequest(requestId) {
+        return get(/databases/$(database)/documents/studentRequests/$(requestId));
+      }
+      function isCompletingRelationshipLink() {
+        let requestId = request.resource.data.get('relationshipRequestId', '');
+        let before = relationshipRequest(requestId).data;
+        let after = getAfter(/databases/$(database)/documents/studentRequests/$(requestId)).data;
+        let oldAssistants = resource.data.get('assistants', []);
+        let newAssistants = request.resource.data.get('assistants', []);
+        return requestId is string && requestId.size() > 0 &&
+          before.type == 'relationship' && after.type == 'relationship' &&
+          hasValidUids(before.studentUid, before.assistantUid) &&
+          after.status == 'completed' &&
+          request.auth.uid == before.studentUid &&
+          ((before.status == 'pending' && before.initiatorUid == before.assistantUid) ||
+           (before.status == 'accepted' && before.initiatorUid == before.studentUid)) &&
+          after.studentUid == before.studentUid && after.assistantUid == before.assistantUid &&
+          after.initiatorUid == before.initiatorUid &&
+          (userId == before.studentUid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assistants', 'relationshipRequestId']) &&
+            !(before.assistantUid in oldAssistants) && before.assistantUid in newAssistants &&
+            newAssistants.hasAll(oldAssistants) && newAssistants.size() == oldAssistants.size() + 1);
+      }
+      function isRemovingAssistantLink() {
+        let oldAssistants = resource.data.get('assistants', []);
+        let newAssistants = request.resource.data.get('assistants', []);
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assistants']) &&
+          oldAssistants is list && newAssistants is list &&
+          oldAssistants.toSet().size() == oldAssistants.size() &&
+          newAssistants.toSet().size() == newAssistants.size() &&
+          oldAssistants.hasAll(newAssistants) &&
+          newAssistants.size() + 1 == oldAssistants.size() &&
+          ((request.auth.uid == userId) ||
+           (request.auth.uid in oldAssistants && !(request.auth.uid in newAssistants)));
+      }
+      allow create: if isAuthenticated() && request.auth.uid == userId && accountProfileWritable() &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'fullName', 'name', 'gender',
+          'assistants', 'students', 'isPublicAssistant', 'quranicCv', 'createdAt',
+          'routines'
+        ]) &&
+        request.resource.data.get('uid', userId) == userId &&
+        request.resource.data.get('assistants', []) == [] &&
+        request.resource.data.get('students', []) == [];
+      // Auth owns the email. Preserve ordinary edits to legacy profiles during
+      // cleanup, and prevent a stale client from restoring a removed email.
+      function preservesProfileEmailPrivacy() {
+        return !request.resource.data.keys().hasAny(['email']) ||
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['email']);
+      }
+      function editsOwnProfile() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        // The outer email guard permits removal only. Cancellation writes
+        // exactly one increment and cannot reset the student's count.
+        return request.auth.uid == userId && (
+          changed.hasOnly([
+            'name', 'fullName', 'gender', 'isPublicAssistant', 'quranicCv',
+            'profilePictureUrl', 'recitationSchedule', 'scheduleCompleted',
+            'notificationSoundEnabled', 'routines', 'email'
+          ]) ||
+          (changed.hasOnly(['nonComplianceCount']) &&
+           request.resource.data.nonComplianceCount is int &&
+           request.resource.data.nonComplianceCount == resource.data.get('nonComplianceCount', 0) + 1)
+        );
+      }
+      allow update: if isAuthenticated() && preservesProfileEmailPrivacy() && accountProfileWritable() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['username', 'uid']) && (
+        isAdmin() ||
+        editsOwnProfile() ||
+        isCompletingRelationshipLink() ||
+        isRemovingAssistantLink()
+      );
+      allow delete: if false;
+      
+      // FCM Tokens subcollection
+      match /fcmTokens/{tokenId} {
+        allow read, delete: if request.auth.uid == userId;
+        allow create, update: if request.auth.uid == userId && accountProfileWritable() &&
+          request.resource.data.keys().hasOnly(['token', 'platform', 'updatedAt']) &&
+          request.resource.data.token is string &&
+          request.resource.data.token.size() >= 1 && request.resource.data.token.size() <= 4096 &&
+          request.resource.data.token == tokenId &&
+          request.resource.data.platform in ['web', 'mobile'] &&
+          request.resource.data.updatedAt == request.time;
+      }
+
+      // Settings subcollection (routines, preferences)
+      match /settings/{docId} {
+        allow read, delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+        allow create, update: if isAuthenticated() && (request.auth.uid == userId || isAdmin()) &&
+          accountProfileWritable();
+      }
+
+      match /blockedUsers/{blockedUid} {
+        allow read, delete: if isAuthenticated() && request.auth.uid == userId;
+        allow create, update: if isAuthenticated() && request.auth.uid == userId && blockedUid != userId &&
+          request.resource.data.keys().hasOnly(['blockedAt']) && request.resource.data.blockedAt == request.time;
+      }
+
+      match /agreements/sessionChat {
+        allow get: if isAuthenticated() && request.auth.uid == userId;
+        allow create, update: if isAuthenticated() && request.auth.uid == userId &&
+          request.resource.data.keys().hasOnly(['version', 'acceptedAt']) &&
+          request.resource.data.version is int && request.resource.data.version == 1 &&
+          request.resource.data.acceptedAt == request.time;
+      }
+    }
+
+    // Students & their subcollections (evaluations, studyPlans): 
+    match /students/{studentId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && (
+        request.auth.uid == studentId || 
+        (request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) &&
+         hasValidUids(studentId, request.auth.uid)) ||
+        isAdmin()
+      );
+      
+      match /evaluations/{boardDocId} {
+        function canReadStudyData() {
+          return isAuthenticated() && (
+            request.auth.uid == studentId || isAdmin() ||
+            isCurrentAssistant(studentId, request.auth.uid)
+          );
+        }
+        allow get, list: if canReadStudyData();
+        allow write: if isAuthenticated() && (
+          request.auth.uid == studentId || 
+          (request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) &&
+           hasValidUids(studentId, request.auth.uid)) ||
+          isAdmin()
+        );
+        
+        match /mistakes/{mistakeId} {
+          allow get, list: if canReadStudyData();
+          // Regular sessions never substitute for a current link. Competition
+          // verifiers submit their authoritative mistakes on the competition session.
+          allow create, update, delete: if isAuthenticated() && (
+            isAdmin() ||
+            ((request.auth.uid == studentId || isCurrentAssistant(studentId, request.auth.uid)) &&
+             hasValidUids(studentId, request.auth.uid)));
+        }
+
+        match /recitation_history/{historyId} {
+          allow read: if isAuthenticated() && (
+            request.auth.uid == studentId ||
+            request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) ||
+            isAdmin()
+          );
+          allow create: if isAuthenticated() && (
+            request.auth.uid == studentId ||
+            (request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) &&
+             hasValidUids(studentId, request.auth.uid)) ||
+            isAdmin()
+          ) && request.resource.data.keys().hasOnly([
+            'timestamp', 'elapsedSeconds', 'selectedPace', 'minRequiredTime', 'isVocalRead'
+          ]);
+          allow update, delete: if false;
+        }
+      }
+
+      // Lifetime verified-swipe statistics. This is separate from the
+      // per-page evaluation counters and is never reset by the client UI.
+      match /readingStats/{statDocId} {
+        allow read: if isAuthenticated() && (
+          request.auth.uid == studentId ||
+          request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.assistants ||
+          isAdmin()
+        );
+        allow write: if isAuthenticated() && (
+          request.auth.uid == studentId ||
+          (request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) &&
+           hasValidUids(studentId, request.auth.uid)) ||
+          isAdmin()
+        );
+      }
+
+      // Per-day extra reading progress for reading plans, synced across devices.
+      match /readingPlanExtraProgress/{progressId} {
+        function validExtraProgress(data) {
+          return data.keys().hasOnly(['planId', 'dateKey', 'boardKeys', 'updatedAt']) &&
+            data.planId is string && data.planId.matches('^[^/]+$') &&
+            validPlanDay(data.dateKey) && progressId == data.planId + '_' + data.dateKey &&
+            data.updatedAt is timestamp && data.boardKeys is list &&
+            data.boardKeys.size() > 0 && data.boardKeys.size() <= 1024 &&
+            data.boardKeys.toSet().size() == data.boardKeys.size() &&
+            getAfter(/databases/$(database)/documents/studyPlans/$(data.planId)).data.studentUid == studentId;
+        }
+
+        allow read: if canAccessPlan(studentId);
+        allow create: if canAccessPlan(studentId) && validExtraProgress(request.resource.data);
+        allow update: if canAccessPlan(studentId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['boardKeys', 'updatedAt']) &&
+          validExtraProgress(request.resource.data) &&
+          (!(resource.data.get('boardKeys', null) is list) ||
+           request.resource.data.boardKeys.hasAll(resource.data.boardKeys));
+        allow delete: if false;
+      }
+
+      match /memorizationProgressEvents/{eventId} {
+        allow read: if isAuthenticated() && (
+          request.auth.uid == studentId ||
+          request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) ||
+          isAdmin()
+        );
+        allow create: if isAuthenticated() && (
+          request.auth.uid == studentId ||
+          (request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) &&
+           hasValidUids(studentId, request.auth.uid)) ||
+          isAdmin()
+        );
+        allow update, delete: if false;
+      }
+
+      match /extraAchievements/{achievementId} {
+        allow read: if isAuthenticated() && (
+          request.auth.uid == studentId ||
+          request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) ||
+          isAdmin()
+        );
+        allow create: if isAuthenticated() &&
+          (isAdmin() || hasValidUids(studentId, request.auth.uid)) &&
+          (
+            isAdmin() ||
+            (
+              request.auth.uid == request.resource.data.assistantUid &&
+              request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', []) &&
+              exists(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)) &&
+              get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.studentUid == studentId &&
+              get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.assistantUid == request.auth.uid &&
+              get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.planId == request.resource.data.planId &&
+              get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.status == 'completed' &&
+              get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.totalMistakes == 0
+            )
+          ) &&
+          request.resource.data.assignmentSource == 'extra' &&
+          request.resource.data.verified == true &&
+          request.resource.data.isPerfect == true &&
+          request.resource.data.isRushed == false;
+        allow update: if isAuthenticated() &&
+          (isAdmin() || hasValidUids(studentId, request.auth.uid)) &&
+          (
+            isAdmin() ||
+            (
+              request.auth.uid == request.resource.data.assistantUid &&
+              request.auth.uid in get(/databases/$(database)/documents/users/$(studentId)).data.get('assistants', [])
+            )
+          ) &&
+          request.resource.data.assistantUid == resource.data.assistantUid &&
+          request.resource.data.sessionId == resource.data.sessionId &&
+          request.resource.data.planId == resource.data.planId &&
+          request.resource.data.boardDocId == resource.data.boardDocId &&
+          request.resource.data.partId == resource.data.partId &&
+          request.resource.data.boardId == resource.data.boardId &&
+          request.resource.data.kind == resource.data.kind &&
+          request.resource.data.assignmentSource == resource.data.assignmentSource &&
+          request.resource.data.verified == resource.data.verified &&
+          request.resource.data.isPerfect == resource.data.isPerfect &&
+          request.resource.data.isRushed == resource.data.isRushed &&
+          request.resource.data.assignmentSource == 'extra' &&
+          request.resource.data.verified == true &&
+          request.resource.data.isPerfect == true &&
+          request.resource.data.isRushed == false &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verifiedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // Every non-admin list query pins studentUid, including history and social.
+    match /studyPlans/{planId} {
+      function validStudyPlan(data, changed) {
+        let notes = data.get('notes', null);
+        let parts = data.get('targetParts', null);
+        let zone = data.get('calendarTimeZoneId', '');
+        return (!changed.hasAny(['positions']) || (data.positions is list && data.positions.size() <= 64)) &&
+          (!changed.hasAny(['isActive']) || data.isActive is bool) &&
+          (!changed.hasAny(['targetParts']) || parts == null || (parts is list && parts.size() <= 64)) &&
+          (!changed.hasAny(['notes']) || notes == null || (notes is string && notes.size() <= 8192)) &&
+          (!changed.hasAny(['calendarTimeZoneId']) || (zone is string && zone.size() <= 128)) &&
+          (!changed.hasAny(['startDateKey']) || !('startDateKey' in data) || validPlanDay(data.startDateKey)) &&
+          // Calendar backfill can leave a legacy string startDate in place.
+          (!changed.hasAny(['startDate']) || data.startDate is timestamp) &&
+          (!changed.hasAny(['updatedAt']) || data.updatedAt is timestamp);
+      }
+      allow get, list, delete: if canAccessPlan(resource.data.studentUid);
+      allow create: if request.resource.data.keys().hasAll([
+          'studentUid', 'planType', 'createdAt', 'updatedAt', 'positions', 'isActive'
+        ]) &&
+        request.resource.data.keys().hasOnly([
+          'studentUid', 'planType', 'createdAt', 'updatedAt', 'positions', 'isActive',
+          'notes', 'targetParts', 'calendarTimeZoneId', 'startDateKey', 'startDate'
+        ]) && isValidUid(request.resource.data.studentUid) &&
+        request.resource.data.planType in ['memorization', 'reading'] &&
+        request.resource.data.createdAt is timestamp &&
+        validStudyPlan(request.resource.data, request.resource.data.keys()) &&
+        canAccessPlan(request.resource.data.studentUid);
+      // Immutable fields and unknown legacy fields may remain untouched.
+      // Calendar backfill does not set updatedAt on older documents.
+      function validPlanEdit() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return changed.hasOnly([
+          'updatedAt', 'positions', 'isActive', 'notes', 'targetParts',
+          'calendarTimeZoneId', 'startDateKey', 'startDate'
+        ]) && validStudyPlan(request.resource.data, changed);
+      }
+      allow update: if canAccessPlan(resource.data.studentUid) && validPlanEdit();
+    }
+
+    // Notifications: sender identity is fixed to the authenticated actor;
+    // recipients can only mark their own notifications read or delete them.
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && (request.auth.uid == resource.data.recipientUid || isAdmin());
+      allow create: if false;
+      allow update: if isAuthenticated() &&
+        (request.auth.uid == resource.data.recipientUid || isAdmin()) &&
+        request.resource.data.recipientUid == resource.data.recipientUid &&
+        request.resource.data.senderUid == resource.data.senderUid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.recipientUid || isAdmin());
+    }
+
+    match /socialQuotas/{docId} {
+      allow read, write: if false;
+    }
+
+    function liveImmediateRequest(data) {
+      let until = data.get('availableUntil', null);
+      return data.status == 'open' && data.get('scheduledAt', null) == null &&
+        data.get('claimedBy', null) == null &&
+        (until == null || (until is timestamp && until > request.time));
+    }
+
+    // Both writes must prove the same live acceptance and claim transition.
+    function validRecitationStart(before, after, assistantUid, sessionId) {
+      let scheduledAt = before.get('scheduledAt', null);
+      let pending = before.get('pendingAcceptance', null);
+      return before.studentUid == request.auth.uid &&
+        before.get('sessionId', null) == null &&
+        hasValidUids(before.studentUid, assistantUid) &&
+        assistantUid != before.studentUid &&
+        before.assistantUids is list && assistantUid in before.assistantUids &&
+        before.get('targetAssistantUid', null) in [null, '', assistantUid] &&
+        isCurrentAssistant(before.studentUid, assistantUid) &&
+        ((before.status == 'scheduled_accepted' && before.claimedBy == assistantUid &&
+          scheduledAt is timestamp &&
+          request.time >= scheduledAt - duration.value(5, 'm')) ||
+         (liveImmediateRequest(before) && pending is map &&
+          pending.assistantUid == assistantUid &&
+          pending.expiresAt is timestamp && pending.expiresAt > request.time)) &&
+        after.status == 'claimed' && after.claimedBy == assistantUid &&
+        after.sessionId == sessionId && after.pendingAcceptance == null &&
+        after.diff(before).affectedKeys().hasOnly([
+          'status', 'claimedBy', 'sessionId', 'pendingAcceptance'
+        ]);
+    }
+
+    // Request writes are limited to explicit student and linked assistant transitions.
+    match /recitationRequests/{requestId} {
+      allow read: if isAdmin() || (isAuthenticated() && (
+        resource.data.studentUid == request.auth.uid ||
+        resource.data.claimedBy == request.auth.uid
+      ));
+      // A roster snapshot cannot prove a current link for a collection query.
+      allow get: if isAuthenticated() && isCurrentRequestAssistant(resource.data);
+      function createsLinkedSession(sessionId, assistantUid) {
+        let path = /databases/$(database)/documents/sessions/$(sessionId);
+        let session = getAfter(path).data;
+        return !exists(path) && session.requestId == requestId &&
+          session.studentUid == request.auth.uid && session.assistantUid == assistantUid &&
+          session.status == 'active' && session.assistantResponse == 'accepted';
+      }
+      function isCompletingAcceptedRecitationRequest() {
+        let after = request.resource.data;
+        let sessionId = after.get('sessionId', '');
+        let assistantUid = after.get('claimedBy', '');
+        return sessionId is string && sessionId.matches('[^/]+') &&
+          validRecitationStart(resource.data, after, assistantUid, sessionId) &&
+          createsLinkedSession(sessionId, assistantUid);
+      }
+      function isCurrentRequestAssistant(data) {
+        let target = data.get('targetAssistantUid', null);
+        return request.auth.uid != data.studentUid &&
+          request.auth.uid in data.get('assistantUids', []) &&
+          isCurrentAssistant(data.studentUid, request.auth.uid) &&
+          (target == null || target == '' || target == request.auth.uid);
+      }
+      function validWaitingEntry(entry) {
+        return entry is map && entry.keys().hasOnly(['assistantUid','assistantName','acceptedAt']) &&
+          isValidUid(entry.assistantUid) && entry.assistantName is string && entry.acceptedAt is timestamp;
+      }
+      // Two minutes of slack: device clocks drift, and a wrong clock must not block accepting.
+      function freshAcceptanceTime(time) {
+        return time >= request.time - duration.value(120, 's') &&
+          time <= request.time + duration.value(120, 's');
+      }
+      function freshDeadline(time) {
+        return time is timestamp && time >= request.time + duration.value(180, 's') &&
+          time <= request.time + duration.value(420, 's');
+      }
+      function livePending(pending) {
+        return pending is map && pending.expiresAt is timestamp && pending.expiresAt > request.time;
+      }
+      function isAssistantSettingPendingAcceptance(before, after) {
+        let pending = after.get('pendingAcceptance', null);
+        return before.get('queuedAcceptances', []) == [] && isCurrentRequestAssistant(before) &&
+          pending is map && pending.keys().hasOnly(['assistantUid','assistantName','acceptedAt','expiresAt']) &&
+          pending.assistantUid == request.auth.uid && pending.assistantName is string &&
+          pending.acceptedAt is timestamp && freshAcceptanceTime(pending.acceptedAt) &&
+          freshDeadline(pending.expiresAt);
+      }
+      // Each step keeps the first eligible occurrence, excluding the outgoing assistant.
+      function keepWaiting(queue, index, state, before, roster) {
+        let entry = index < queue.size() ? queue[index] : null;
+        let uid = entry is map ? entry.get('assistantUid', '') : '';
+        return validWaitingEntry(entry) && !(uid in state.seen) &&
+          uid != before.studentUid && uid in roster && uid in before.assistantUids &&
+          before.get('targetAssistantUid', null) in [null, '', uid]
+          ? {'seen': state.seen.concat([uid]), 'entries': state.entries.concat([entry])}
+          : state;
+      }
+      function normalizedWaiting(queue, before) {
+        let roster = get(/databases/$(database)/documents/users/$(before.studentUid)).data.get('assistants', []);
+        let initial = {'seen': [before.pendingAcceptance.assistantUid], 'entries': []};
+        let one = keepWaiting(queue, 0, initial, before, roster);
+        let two = keepWaiting(queue, 1, one, before, roster);
+        let three = keepWaiting(queue, 2, two, before, roster);
+        let four = keepWaiting(queue, 3, three, before, roster);
+        return keepWaiting(queue, 4, four, before, roster).entries;
+      }
+      function distinctWaitingUids(queue, pendingUid) {
+        // Integer placeholders cannot collide with UIDs or with each other.
+        let uids = [pendingUid, queue[0].assistantUid,
+          queue.size() > 1 ? queue[1].assistantUid : 1,
+          queue.size() > 2 ? queue[2].assistantUid : 2,
+          queue.size() > 3 ? queue[3].assistantUid : 3,
+          queue.size() > 4 ? queue[4].assistantUid : 4];
+        return uids.toSet().size() == 6;
+      }
+      function isAssistantJoiningAcceptanceQueue(before, after) {
+        let old = before.get('queuedAcceptances', []);
+        let queue = after.get('queuedAcceptances', []);
+        let entry = queue[old.size()];
+        return old is list && queue is list && old.size() < 5 &&
+          queue == old.concat([entry]) && validWaitingEntry(entry) &&
+          entry.assistantUid == request.auth.uid && freshAcceptanceTime(entry.acceptedAt) &&
+          isCurrentRequestAssistant(before) &&
+          distinctWaitingUids(queue, before.pendingAcceptance.assistantUid);
+      }
+      function matchesPromotion(queue, after) {
+        let pending = after.get('pendingAcceptance', null);
+        let tail = after.get('queuedAcceptances', []);
+        return queue.size() == 0 ? pending == null && tail == [] :
+          pending is map && freshDeadline(pending.expiresAt) &&
+          pending.diff(queue[0]).affectedKeys().hasOnly(['expiresAt']) &&
+          tail is list && [queue[0]].concat(tail) == queue;
+      }
+      function validAcceptanceChange(before, after, changed) {
+        let pending = before.get('pendingAcceptance', null);
+        let queue = before.get('queuedAcceptances', []);
+        return pending == null
+          ? changed.hasOnly(['pendingAcceptance']) && isAssistantSettingPendingAcceptance(before, after)
+          : livePending(pending) && (changed.hasAny(['pendingAcceptance'])
+            ? changed.hasOnly(['pendingAcceptance', 'queuedAcceptances']) &&
+              (request.auth.uid == before.studentUid || request.auth.uid == pending.assistantUid) &&
+              queue is list && queue.size() <= 5 && matchesPromotion(normalizedWaiting(queue, before), after)
+            : changed.hasOnly(['queuedAcceptances']) && isAssistantJoiningAcceptanceQueue(before, after));
+      }
+      function validPlan(data) {
+        return data.segments is list && data.totalPages is int && data.totalPages >= 0;
+      }
+      function validRequestCreate(data) {
+        let student = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+        let roster = student.get('assistants', []);
+        let target = data.get('targetAssistantUid', null);
+        let days = data.get('recurringDays', []);
+        return data.keys().hasOnly([
+            'studentUid', 'studentName', 'assistantUids', 'targetAssistantUid', 'claimedBy',
+            'status', 'segments', 'sessionType', 'createdAt', 'totalPages', 'availableUntil',
+            'scheduledAt', 'isRecurring', 'recurringDays', 'competitionId', 'pendingAcceptance',
+            'queuedAcceptances', 'needsPlanRefresh', 'planId', 'planType', 'planSelectionMode', 'sessionId'
+          ]) &&
+          student.get('isSuspended', false) != true &&
+          data.status == 'open' && data.createdAt == request.time &&
+          data.assistantUids is list && data.assistantUids.hasAll(roster) &&
+          roster.hasAll(data.assistantUids) && data.assistantUids.size() == roster.size() &&
+          (target == null || (isValidUid(target) && target in roster)) &&
+          data.get('claimedBy', null) == null && data.get('sessionId', null) == null &&
+          data.get('pendingAcceptance', null) == null && data.get('queuedAcceptances', []) == [] &&
+          data.get('scheduledAt', request.time) is timestamp &&
+          data.get('availableUntil', request.time) is timestamp &&
+          data.isRecurring is bool && days is list && days.hasOnly([1,2,3,4,5,6,7]) &&
+          data.needsPlanRefresh is bool && validPlan(data);
+      }
+      function studentCancels(before, after, changed) {
+        return request.auth.uid == before.studentUid &&
+          before.status in ['open', 'scheduled', 'scheduled_accepted'] &&
+          after.status == 'cancelled' && changed.hasOnly(['status', 'cancelledAt']) &&
+          (!changed.hasAny(['cancelledAt']) || after.cancelledAt == request.time);
+      }
+      function studentRefreshesPlan(before, after, changed) {
+        return request.auth.uid == before.studentUid &&
+          before.status in ['open', 'scheduled_accepted'] &&
+          (before.get('needsPlanRefresh', false) == true ||
+           before.get('scheduledAt', null) is timestamp || before.get('isRecurring', false) == true) &&
+          changed.hasOnly(['segments', 'totalPages', 'needsPlanRefresh', 'planRefreshedAt']) &&
+          after.needsPlanRefresh == false && after.planRefreshedAt == request.time && validPlan(after);
+      }
+      function assistantAcceptsSchedule(before, after, changed) {
+        return before.status == 'open' && before.get('scheduledAt', null) is timestamp &&
+          before.get('claimedBy', null) == null && before.get('pendingAcceptance', null) == null &&
+          before.get('queuedAcceptances', []) == [] && isCurrentRequestAssistant(before) &&
+          after.status == 'scheduled_accepted' && after.claimedBy == request.auth.uid &&
+          after.assistantName is string && changed.hasOnly(['status', 'claimedBy', 'assistantName']);
+      }
+      function validRequestTransition(before, after) {
+        let changed = after.diff(before).affectedKeys();
+        // Legacy requests with malformed targeting must still be cancellable.
+        return before.get('sessionId', null) == null && (
+          studentCancels(before, after, changed) ||
+          (hasValidUids(before.studentUid, request.auth.uid) &&
+           isOptionalUid(before.get('targetAssistantUid', null)) &&
+           isOptionalUid(before.get('claimedBy', null)) && (
+             studentRefreshesPlan(before, after, changed) ||
+             assistantAcceptsSchedule(before, after, changed) ||
+             (after.status == 'claimed' && isCompletingAcceptedRecitationRequest()) ||
+             (liveImmediateRequest(before) && validAcceptanceChange(before, after, changed))
+           ))
+        );
+      }
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.studentUid &&
+        isValidUid(request.auth.uid) && validRequestCreate(request.resource.data);
+      allow update: if isAuthenticated() && validRequestTransition(resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
+    // Secret-bearing legacy settings are admin-only. Public runtime settings
+    // live in public_app_config and never contain provider credentials.
+    match /settings/advanced_ai_config {
+      allow read, write: if isAdmin();
+    }
+    match /settings/app_config {
+      allow read, write: if isAdmin();
+    }
+    match /settings/public_app_config {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // AI gateway telemetry contains only operational metadata. Only admins
+    // may read it; all event writes are performed by the trusted Functions
+    // runtime, which bypasses client rules.
+    match /ai_gateway_events/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /ai_gateway_stats_control/{document} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Other settings (URLs, advice): authenticated read, admin write.
+    match /settings/{document} {
+      allow read: if isAuthenticated()
+                  && document != 'advanced_ai_config'
+                  && document != 'app_config'
+                  && document != 'public_app_config';
+      allow write: if isAdmin();
+    }
+
+    // Metadata (PDF pages): Read for anyone, write for admins
+    match /metadata/{document=**} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // Regular sessions. Only trusted server code can maintain recurrence evidence.
+    match /sessions/{sessionId} {
+      allow read: if isAdmin() || (isAuthenticated() && (
+        resource.data.studentUid == request.auth.uid ||
+        resource.data.assistantUid == request.auth.uid ||
+        (resource.data.status == 'completed' &&
+          isCurrentAssistant(resource.data.studentUid, request.auth.uid))
+      ));
+
+      function zeroMistakes(data) {
+        return data.totalMistakes is int && data.totalMistakes == 0 &&
+          data.criticalMistakes is int && data.criticalMistakes == 0;
+      }
+      function pendingSession(data) {
+        return request.auth.uid == data.studentUid &&
+          data.keys().hasOnly([
+            'studentUid', 'assistantUid', 'status', 'boardDocId', 'partId',
+            'requestedAt', 'proposedTime', 'message', 'assistantResponse',
+            'totalMistakes', 'criticalMistakes'
+          ]) &&
+          data.requestedAt == request.time && data.assistantResponse == 'none' &&
+          data.get('boardDocId', '') is string && data.get('partId', 0) is int &&
+          data.get('proposedTime', request.time) is timestamp && data.get('message', '') is string;
+      }
+      function isAssistantAcceptingRequest(data) {
+        let requestId = data.requestId;
+        let path = /databases/$(database)/documents/studentRequests/$(requestId);
+        let before = get(path).data;
+        let after = getAfter(path).data;
+        return data.keys().hasOnly([
+            'studentUid', 'assistantUid', 'status', 'partId', 'requestId',
+            'assistantResponse', 'startedAt', 'totalMistakes', 'criticalMistakes'
+          ]) && data.get('partId', 0) is int &&
+          before.type == 'recitation' && before.status == 'pending' &&
+          before.studentUid == data.studentUid && before.assistantUid == request.auth.uid &&
+          after.status == 'accepted' && after.sessionId == sessionId;
+      }
+      function isStudentStartingAcceptedRecitationRequest(data) {
+        let requestId = data.requestId;
+        let path = /databases/$(database)/documents/recitationRequests/$(requestId);
+        let before = get(path).data;
+        let keys = [
+          'studentUid', 'assistantUid', 'status', 'boardDocId', 'partId',
+          'requestedAt', 'startedAt', 'assistantResponse', 'totalMistakes',
+          'criticalMistakes', 'segments', 'planId', 'planType',
+          'planSelectionMode', 'requestId'
+        ];
+        return request.auth.uid == data.studentUid &&
+          data.keys().hasOnly(keys) && data.keys().hasAll(keys) &&
+          data.requestedAt == request.time && data.boardDocId == null &&
+          data.segments is list && data.segments == before.segments &&
+          data.partId == (data.segments.size() == 0 ? null : data.segments[0].get('partId', null)) &&
+          data.planId == before.get('planId', null) &&
+          data.planType == (before.get('planType', null) == null ? 'memorization' : before.planType) &&
+          data.planSelectionMode == (before.get('planSelectionMode', null) == null ? 'none' : before.planSelectionMode) &&
+          validRecitationStart(before, getAfter(path).data, data.assistantUid, sessionId);
+      }
+      function validSessionCreate(data) {
+        return hasValidUids(data.studentUid, data.assistantUid) &&
+          data.studentUid != data.assistantUid && zeroMistakes(data) &&
+          isCurrentAssistant(data.studentUid, data.assistantUid) &&
+          ((data.status == 'pending' && pendingSession(data)) ||
+           (data.status == 'active' && data.assistantResponse == 'accepted' &&
+            data.startedAt == request.time && data.requestId is string && data.requestId.matches('[^/]+') &&
+            (request.auth.uid == data.assistantUid
+              ? isAssistantAcceptingRequest(data)
+              : isStudentStartingAcceptedRecitationRequest(data))));
+      }
+      function pendingTransition(before, after, changed, assistant) {
+        return (after.status == 'active' && after.assistantResponse == 'accepted' &&
+            after.startedAt == request.time && zeroMistakes(after) &&
+            (assistant
+              ? changed.hasOnly(['status', 'assistantResponse', 'startedAt'])
+              : (before.assistantResponse == 'rescheduled' && before.assistantProposedTime is timestamp &&
+                 before.assistantProposedTime <= request.time + duration.value(15, 'm') &&
+                 !after.keys().hasAny(['assistantProposedTime', 'proposedTime']) &&
+                 changed.hasOnly(['status', 'assistantResponse', 'startedAt', 'assistantProposedTime', 'proposedTime'])))) ||
+          (assistant && after.status == 'rejected' && after.assistantResponse == 'rejected' &&
+            changed.hasOnly(['status', 'assistantResponse'])) ||
+          (assistant && after.status == 'pending' && after.assistantResponse == 'rescheduled' &&
+            after.assistantProposedTime is timestamp &&
+            changed.hasOnly(['assistantResponse', 'assistantProposedTime']));
+      }
+      function activeControls(after, changed, assistant) {
+        return assistant
+          ? ((changed.hasOnly(['isMicRequested']) && after.get('isMicRequested', null) is bool) ||
+             (changed.hasOnly(['currentBoardIndex']) && after.currentBoardIndex is int && after.currentBoardIndex >= 0))
+          : (changed.hasOnly(['isStudentMuted']) && after.isStudentMuted is bool);
+      }
+      function validCompletion(after, changed) {
+        // Bounds only. Rules cannot recompute the assistant's submitted totals.
+        return changed.hasOnly(['status', 'endedAt', 'notes', 'totalMistakes',
+            'criticalMistakes', 'completedBoardDocIds']) &&
+          after.endedAt == request.time && after.get('notes', '') is string &&
+          after.totalMistakes is int && after.criticalMistakes is int &&
+          after.criticalMistakes >= 0 && after.criticalMistakes <= after.totalMistakes &&
+          after.completedBoardDocIds is list;
+      }
+      function validSessionUpdate(before, after) {
+        let changed = after.diff(before).affectedKeys();
+        let assistant = request.auth.uid == before.assistantUid;
+        return (assistant || request.auth.uid == before.studentUid) &&
+          before.status in ['pending', 'active', 'finalizing'] &&
+          ((after.status == 'cancelled' && changed.hasOnly(['status', 'cancelledBy']) &&
+            after.cancelledBy == request.auth.uid &&
+            // Once approval started, only a removed assistant frees the session.
+            (before.status != 'finalizing' ||
+             !isCurrentAssistant(before.studentUid, before.assistantUid))) ||
+           (hasValidUids(before.studentUid, before.assistantUid) &&
+            before.studentUid != before.assistantUid &&
+            isCurrentAssistant(before.studentUid, before.assistantUid) &&
+            (before.status == 'pending'
+              ? pendingTransition(before, after, changed, assistant)
+              : ((before.status == 'active' && after.status == 'active' &&
+                  activeControls(after, changed, assistant)) ||
+                 (assistant && before.status == 'active' && after.status == 'finalizing' &&
+                  changed.hasOnly(['status', 'finalizingAt']) && after.finalizingAt == request.time) ||
+                 (assistant && after.status == 'completed' && validCompletion(after, changed))))));
+      }
+      allow create: if isAuthenticated() && validSessionCreate(request.resource.data);
+      allow update: if isAuthenticated() && validSessionUpdate(resource.data, request.resource.data);
+      allow delete: if false;
+      
+      // Messages subcollection for session chat
+      match /messages/{messageId} {
+        function canSendChat() {
+          let session = getAfter(/databases/$(database)/documents/sessions/$(sessionId)).data;
+          let studentUid = session.get('studentUid', '');
+          let assistantUid = session.get('assistantUid', '');
+          return session.get('status', '') == 'active' &&
+            (request.auth.uid == studentUid || request.auth.uid == assistantUid || isAdmin()) &&
+            hasAcceptedChatTerms() && chatContactAllowed(studentUid) && chatContactAllowed(assistantUid);
+        }
+        allow read: if isAuthenticated() && canReadChat() && (
+          request.auth.uid == get(/databases/$(database)/documents/sessions/$(sessionId)).data.studentUid ||
+          request.auth.uid == get(/databases/$(database)/documents/sessions/$(sessionId)).data.assistantUid ||
+          isAdmin()
+        );
+        allow create: if isAuthenticated() && validChatMessage() && canSendChat();
+        allow update, delete: if false;
+      }
+    }
+
+    // StudentRequests contains separate relationship, public-search and
+    // recitation contracts. Keep transitions tied to the existing parties.
+    match /studentRequests/{requestId} {
+      function isParty(data) {
+        return request.auth.uid == data.studentUid || request.auth.uid == data.assistantUid;
+      }
+      function relationshipFieldsStable() {
+        return request.resource.data.studentUid == resource.data.studentUid &&
+          request.resource.data.assistantUid == resource.data.assistantUid &&
+          request.resource.data.initiatorUid == resource.data.initiatorUid &&
+          request.resource.data.type == resource.data.type &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+      }
+      // Pending public_search requests are visible only to public assistants
+      // of the same (server-projected) gender; empty gender counts as male,
+      // matching fanoutPublicRequest in functions/social_quota.js.
+      function canSeePublicSearch(data) {
+        let profile = get(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)).data;
+        let gender = profile.get('gender', '');
+        return data.get('type', '') == 'public_search' &&
+          data.get('status', '') == 'pending' &&
+          profile.get('isPublicAssistant', false) == true &&
+          (data.get('studentGender', '') == gender ||
+           (gender == '' && data.get('studentGender', '') == 'ذكر'));
+      }
+      allow read: if isAuthenticated() && (
+        isParty(resource.data) ||
+        canSeePublicSearch(resource.data) ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated() && (
+        (request.resource.data.get('type', '') == 'recitation' &&
+         request.resource.data.studentUid == request.auth.uid &&
+         request.resource.data.assistantUid is string && request.resource.data.assistantUid != request.auth.uid &&
+         request.resource.data.assistantUid in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('assistants', []) &&
+         request.resource.data.status == 'pending') ||
+        isAdmin()
+      ) && (isAdmin() ||
+        hasValidUids(request.resource.data.studentUid, request.resource.data.assistantUid));
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        ((request.resource.data.status == 'rejected' ||
+          hasValidUids(resource.data.studentUid, resource.data.assistantUid)) &&
+         resource.data.get('type', '') == 'relationship' &&
+         relationshipFieldsStable() && (
+           (resource.data.status == 'pending' && request.resource.data.status == 'accepted' &&
+            resource.data.initiatorUid == resource.data.studentUid && request.auth.uid == resource.data.assistantUid) ||
+           (resource.data.status == 'pending' && request.resource.data.status == 'completed' &&
+            resource.data.initiatorUid == resource.data.assistantUid && request.auth.uid == resource.data.studentUid) ||
+           (resource.data.status == 'accepted' && request.resource.data.status == 'completed' &&
+            resource.data.initiatorUid == resource.data.studentUid && request.auth.uid == resource.data.studentUid) ||
+           (resource.data.status in ['pending', 'accepted'] && request.resource.data.status == 'rejected' &&
+            request.auth.uid in [resource.data.studentUid, resource.data.assistantUid] &&
+            request.auth.uid != resource.data.initiatorUid)
+         )) ||
+        (resource.data.get('type', '') == 'recitation' &&
+         isParty(resource.data) && resource.data.status == 'pending' &&
+         request.resource.data.studentUid == resource.data.studentUid &&
+         request.resource.data.assistantUid == resource.data.assistantUid &&
+         ((request.resource.data.status == 'accepted' &&
+           hasValidUids(resource.data.studentUid, resource.data.assistantUid) &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sessionId']) &&
+           request.auth.uid == resource.data.assistantUid &&
+           isCurrentAssistant(resource.data.studentUid, request.auth.uid) &&
+           request.resource.data.sessionId is string &&
+           getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.requestId == requestId) ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && (
+            (request.resource.data.status == 'rejected' && request.auth.uid == resource.data.assistantUid) ||
+            (request.resource.data.status == 'cancelled' && request.auth.uid == resource.data.studentUid) ||
+            (request.resource.data.status == 'expired' &&
+             resource.data.get('availableUntil', request.time) <= request.time))))
+        )
+      );
+      allow delete: if isAuthenticated() && (
+        isAdmin() ||
+        (isParty(resource.data) && resource.data.get('type', '') in ['relationship', 'recitation']) ||
+        (resource.data.get('type', '') == 'public_search' && request.auth.uid == resource.data.studentUid)
+      );
+    }
+
+    // Notifications (nested - legacy fallback just in case):
+    match /users/{userId}/notifications/{notificationId} {
+      allow read, write: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Appeals
+    match /appeals/{appealId} {
+      function validSubmission(data, uid) {
+        let student = get(/databases/$(database)/documents/users/$(uid)).data;
+        let lock = /databases/$(database)/documents/appealLocks/$(uid);
+        return student.isSuspended == true &&
+          data.keys().hasOnly(['studentUid', 'studentName', 'reason', 'status', 'createdAt']) &&
+          data.studentUid == uid && data.status == 'pending' &&
+          data.studentName is string && data.studentName == student.fullName &&
+          data.reason is string && data.reason.size() > 0 && data.reason.size() <= 1000 &&
+          !data.reason.matches('\\s*') &&
+          data.createdAt is timestamp &&
+          data.createdAt >= request.time - duration.value(1, 'd') &&
+          data.createdAt <= request.time + duration.value(1, 'd') &&
+          (!exists(lock) || get(lock).data.appealId != appealId) &&
+          getAfter(lock).data.appealId == appealId;
+      }
+      allow create: if isAuthenticated() && validSubmission(request.resource.data, request.auth.uid);
+      allow read: if isAuthenticated() && (isAdmin() || request.auth.uid == resource.data.studentUid);
+      allow update: if isAdmin() && resource.data.status == 'pending' &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'resolvedAt', 'resolvedBy']) &&
+        request.resource.data.status in ['approved', 'rejected'] &&
+        request.resource.data.resolvedBy == request.auth.uid &&
+        request.resource.data.resolvedAt == request.time;
+    }
+
+    match /appealLocks/{uid} {
+      function pendingTarget(id) {
+        let target = getAfter(/databases/$(database)/documents/appeals/$(id)).data;
+        return target.studentUid == uid && target.status == 'pending';
+      }
+      function validLock(data) {
+        let student = get(/databases/$(database)/documents/users/$(uid)).data;
+        return request.auth.uid == uid &&
+          student.isSuspended == true && data.keys().hasOnly(['appealId']) &&
+          data.appealId is string && data.appealId.matches('[^/]+') &&
+          pendingTarget(data.appealId);
+      }
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow create: if isAuthenticated() && validLock(request.resource.data);
+      allow update: if isAuthenticated() && validLock(request.resource.data) &&
+        get(/databases/$(database)/documents/appeals/$(resource.data.appealId)).data.status != 'pending';
+    }
+
+    // =====================================================================
+    // Competitions: أي مستخدم مصادق عليه يستطيع إنشاء منافسة أو قراءتها.
+    // التعديل والحذف للمنشئ فقط أو للمدير.
+    // =====================================================================
+    match /competitions/{competitionId} {
+      function isCompetitionExpired(compData) {
+        return compData.get('status', 'active') == 'completed' || 
+               compData.get('endDate', request.time + duration.value(1, 's')) < request.time;
+      }
+
+      function isReactivationTransition() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return isCompetitionExpired(resource.data) &&
+          request.resource.data.get('status', '') == 'active' &&
+          changed.hasAny([
+            'status', 'startDate', 'endDate', 'cycleId', 'cycleNumber',
+            'participants', 'participantsCount', 'creatorId'
+          ]);
+      }
+
+      function isRewarding() {
+        let allowedKeys = ['isRewarded', 'status'];
+        let isOwner = request.auth.uid == resource.data.creatorId || isAdmin();
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let startsFinalization = resource.data.get('status', 'active') == 'active' &&
+          request.resource.data.status == 'finalizing' &&
+          request.resource.data.get('isRewarded', false) == false &&
+          request.resource.data.get('rewardStartedAt', null) == request.time &&
+          changed.hasOnly(['status', 'rewardStartedAt']);
+        let completesFinalization = resource.data.get('status', '') == 'finalizing' &&
+          request.resource.data.status == 'completed' &&
+          request.resource.data.isRewarded == true &&
+          request.resource.data.get('rewardStartedAt', null) == resource.data.get('rewardStartedAt', null) &&
+          changed.hasOnly(allowedKeys);
+        return isOwner && isCompetitionExpired(resource.data) &&
+          (startsFinalization || completesFinalization);
+      }
+
+      function isValidJoin() {
+        let oldMembers = resource.data.get('participants', []);
+        let newMembers = request.resource.data.get('participants', []);
+        let invitePath = /databases/$(database)/documents/competitions/$(competitionId)/invitations/$(request.auth.uid);
+        let hasAcceptedInvite = exists(invitePath) &&
+          get(invitePath).data.invitedUid == request.auth.uid &&
+          get(invitePath).data.status == 'accepted';
+        return (isAdmin() || isValidUid(request.auth.uid)) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participants', 'participantsCount']) &&
+          resource.data.get('status', 'active') == 'active' &&
+          resource.data.get('endDate', null) is timestamp &&
+          request.time <= resource.data.endDate &&
+          resource.data.get('renewalState', null) == null &&
+          oldMembers is list && newMembers is list &&
+          newMembers.hasAll(oldMembers) &&
+          newMembers.size() == oldMembers.size() + 1 &&
+          newMembers.size() <= 400 &&
+          request.auth.uid in newMembers && !(request.auth.uid in oldMembers) &&
+          request.resource.data.participantsCount == resource.data.get('participantsCount', oldMembers.size()) + 1 &&
+          (resource.data.isGlobal == true ||
+           (isValidUid(resource.data.creatorId) &&
+            (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('assistants', []).hasAny([resource.data.creatorId]) || hasAcceptedInvite)));
+      }
+
+      function isSafeCreatorEdit() {
+        return request.auth.uid == resource.data.creatorId &&
+          (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['endDate']) ||
+           !isCompetitionExpired(resource.data)) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'endDate']);
+      }
+
+      function isSafeTadabburCreatorEdit() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return request.auth.uid == resource.data.creatorId &&
+          changed.hasOnly(['title', 'description']) &&
+          request.resource.data.title is string &&
+          request.resource.data.title.size() > 0 &&
+          request.resource.data.title.size() <= 100;
+      }
+
+      allow list: if isAuthenticated() &&
+        (isAdmin() || canSeeCompetition(resource.data));
+      allow get: if isAuthenticated() &&
+        (isAdmin() || canSeeCompetition(resource.data));
+      allow get: if isAuthenticated() && hasCompetitionInvite();
+
+      // الإنشاء:
+      // - المنافسة العامة: للأدمن فقط.
+      // - المنافسة الخاصة: الدالة الموثوقة فقط، لتنفيذ فحص الأسرة لكل مشارك.
+      // - دورة الجمعة العامة لا يمكن اصطناعها من عميل غير الأدمن.
+      allow create: if isAuthenticated() &&
+        request.resource.data.get('type', '') != 'tadabbur' &&
+        request.resource.data.creatorId == request.auth.uid &&
+        isAdmin() && request.resource.data.isGlobal == true &&
+        request.resource.data.get('participants', []) == [request.auth.uid] &&
+        request.resource.data.get('participantsCount', 0) == 1 &&
+        (
+          (request.resource.data.get('recurrenceType', null) == 'weekly_friday' &&
+           request.resource.data.get('autoExtend', false) == true) ||
+          (request.resource.data.get('recurrenceType', null) != 'weekly_friday' &&
+           request.resource.data.get('autoExtend', false) == false)
+        ) &&
+        (
+          request.resource.data.get('recurrenceType', null) != 'weekly_friday' ||
+          (isAdmin() &&
+           request.resource.data.isGlobal == true &&
+           request.resource.data.type == 'recitation' &&
+           request.resource.data.get('recurrenceTimeZone', '') in ['local_solar', 'Asia/Riyadh'])
+        );
+
+      // التحديث:
+      // - المدير: تحديث إداري، مع حصر إعادة التفعيل في callable موثوق
+      // - توزيع الجوائز: بشروط صارمة
+      // - أي مستخدم آخر: يُسمح فقط بإضافة نفسه لقائمة participants (انضمام)
+      allow update: if isAuthenticated() && (
+        (resource.data.get('type', '') == 'tadabbur' &&
+         (isRewarding() || isSafeTadabburCreatorEdit() || isValidJoin())) ||
+        (resource.data.get('type', '') != 'tadabbur' && (
+          (isAdmin() && !isReactivationTransition() &&
+           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['participants']) ||
+            (request.resource.data.participants is list &&
+             (request.resource.data.participants.size() <= 400 ||
+              request.resource.data.participants.size() <= resource.data.get('participants', []).size())))) ||
+          isRewarding() || isSafeCreatorEdit() || isValidJoin()
+        ))
+      );
+
+      // الحذف للمنشئ أو المدير فقط
+      allow delete: if isAuthenticated() &&
+        resource.data.get('type', '') != 'tadabbur' &&
+        (request.auth.uid == resource.data.creatorId || isAdmin());
+
+      // ── Competition helpers ────────────────────────────────────
+      function canSeeCompetition(competition) {
+        return competition.isGlobal == true ||
+          competition.creatorId == request.auth.uid ||
+          request.auth.uid in competition.participants ||
+          competition.creatorId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.assistants ||
+          competition.designatedAssistantId == request.auth.uid;
+      }
+
+      function currentCompetition() {
+        return get(/databases/$(database)/documents/competitions/$(competitionId)).data;
+      }
+
+      function hasCompetitionInvite() {
+        let invitation = /databases/$(database)/documents/competitions/$(competitionId)/invitations/$(request.auth.uid);
+        return exists(invitation) && get(invitation).data.invitedUid == request.auth.uid;
+      }
+
+      function compData() {
+        return existsAfter(/databases/$(database)/documents/competitions/$(competitionId))
+          ? getAfter(/databases/$(database)/documents/competitions/$(competitionId)).data
+          : get(/databases/$(database)/documents/competitions/$(competitionId)).data;
+      }
+      function hasDefaultVerificationRoute() {
+        return 'defaultVerificationRoute' in compData() &&
+          compData().defaultVerificationRoute != null;
+      }
+      function isCompetitionParticipant(uid) {
+        return uid in compData().participants;
+      }
+      function canReadTadabburCycle(cycleId) {
+        let competition = compData();
+        return isAuthenticated() &&
+          competition.get('type', '') == 'tadabbur' &&
+          competition.get('status', '') == 'active' &&
+          competition.get('manifestState', '') == 'ready' &&
+          competition.get('cycleId', '') == cycleId &&
+          isCompetitionParticipant(request.auth.uid);
+      }
+
+      // Tadabbur cycle content is frozen by a trusted Callable. Members can
+      // read the public page snapshots; no client, including an admin client,
+      // can read or write the private answer keys.
+      match /tadabburCycles/{cycleId} {
+        allow read: if canReadTadabburCycle(cycleId);
+        allow write: if false;
+
+        match /manifest/{pageNumber} {
+          allow read: if canReadTadabburCycle(cycleId);
+          allow write: if false;
+        }
+
+        match /answerKeys/{pageNumber} {
+          allow read, write: if false;
+        }
+
+        match /attempts/{uid}/pages/{pageNumber} {
+          allow read: if canReadTadabburCycle(cycleId) && request.auth.uid == uid;
+          allow write: if false;
+        }
+      }
+
+      // سجلات التاريخ
+      match /history/{historyId} {
+        // التاريخ يتبع ظهور المنافسة نفسها: الخاصة لا يقرأ تاريخها غير المخولين.
+        // المدعو قبل الانضمام يقرأ وثيقة المنافسة فقط (hasCompetitionInvite)، لا تاريخها
+        // (الفائزون والأعداد)؛ لا يقرأ التطبيق هذا التاريخ، وتكتبه الدالة الموثوقة.
+        allow read: if isAuthenticated() &&
+          (isAdmin() || canSeeCompetition(currentCompetition()));
+        // السماح بإنشاء سجل التاريخ عند توزيع الجوائز أو إعادة التفعيل
+        allow create: if isAuthenticated() && isCompetitionExpired(compData()) &&
+          (request.auth.uid == compData().creatorId || isAdmin());
+      }
+
+      // جلسات التسميع داخل المنافسة (تسميع الأقران)
+      match /sessions/{sessionId} {
+
+        // ── Create predicates ──────────────────────────────────────
+        function hasNoTarget(value) {
+          return value == null || value == '';
+        }
+        function hasValidCreateCycle() {
+          return !('cycleId' in request.resource.data) ||
+            (request.resource.data.cycleId is string &&
+             request.resource.data.cycleId == compData().get('cycleId', ''));
+        }
+        function hasValidNewRouteTargets() {
+          let assistant = request.resource.data.get('targetAssistantUid', null);
+          let peer = request.resource.data.get('targetPeerUid', null);
+          return (
+            request.resource.data.verificationRoute == 'assistants' &&
+            hasNoTarget(peer) &&
+            (hasNoTarget(assistant) ||
+             (assistant is string && assistant != request.auth.uid &&
+              isCurrentAssistant(request.auth.uid, assistant) &&
+              isOptionalUid(assistant)))
+          ) || (
+            request.resource.data.verificationRoute == 'peers' &&
+            hasNoTarget(assistant) &&
+            (hasNoTarget(peer) ||
+             (peer is string && peer != request.auth.uid &&
+              isCompetitionParticipant(peer) &&
+              isOptionalUid(peer)))
+          );
+        }
+        function hasNoLegacyTargets() {
+          return hasNoTarget(request.resource.data.get('targetAssistantUid', null)) &&
+                 hasNoTarget(request.resource.data.get('targetPeerUid', null));
+        }
+        function hasValidCompetitionType() {
+          return !('competitionType' in request.resource.data) ||
+            (request.resource.data.competitionType in ['hifz', 'recitation'] &&
+             request.resource.data.competitionType == compData().type);
+        }
+        function isCreatingNewRouteSession() {
+          return request.resource.data.status == 'pending'
+                 && request.resource.data.studentId == request.auth.uid
+                 && request.resource.data.verifierId == ''
+                 && request.resource.data.isPeerSession == false
+                 && request.resource.data.studentJoinTrackingEnabled == true
+                 && request.resource.data.mistakes == {}
+                 && compData().get('renewalState', null) == null
+                  && compData().get('startDate', null) is timestamp
+                  && compData().get('endDate', null) is timestamp
+                  && compData().startDate <= request.time
+                  && request.time <= compData().endDate
+                 && request.resource.data.verificationRoute in ['assistants', 'peers']
+                 && request.resource.data.keys().hasAll([
+                      'studentId', 'verifierId', 'isPeerSession', 'status',
+                      'requestedAt', 'startPage', 'endPage', 'verificationRoute',
+                      'mistakes', 'studentJoinTrackingEnabled'
+                    ])
+                 && request.resource.data.keys().hasOnly([
+                      'studentId', 'verifierId', 'isPeerSession', 'status',
+                      'requestedAt', 'startPage', 'endPage', 'requiredPages',
+                      'verificationRoute', 'mistakes', 'studentJoinTrackingEnabled',
+                      'cycleId', 'targetAssistantUid', 'targetPeerUid', 'competitionType'
+                    ])
+                 && isCompetitionParticipant(request.auth.uid)
+                 && request.resource.data.startPage is int
+                 && request.resource.data.endPage is int
+                 && request.resource.data.startPage >= compData().startPage
+                 && request.resource.data.endPage <= compData().endPage
+                 && request.resource.data.startPage <= request.resource.data.endPage
+                 && hasDefaultVerificationRoute()
+                 && hasValidCreateCycle()
+                 && hasValidNewRouteTargets();
+        }
+
+        function isCreatingLegacySession() {
+          return request.resource.data.status == 'pending'
+                 && request.resource.data.studentId == request.auth.uid
+                 && request.resource.data.verifierId == ''
+                 && request.resource.data.isPeerSession == false
+                 && request.resource.data.studentJoinTrackingEnabled == true
+                 && request.resource.data.mistakes == {}
+                 && compData().get('renewalState', null) == null
+                  && compData().get('startDate', null) is timestamp
+                  && compData().get('endDate', null) is timestamp
+                  && compData().startDate <= request.time
+                  && request.time <= compData().endDate
+                 && request.resource.data.keys().hasAll([
+                      'studentId', 'verifierId', 'isPeerSession', 'status',
+                      'requestedAt', 'startPage', 'endPage',
+                      'mistakes', 'studentJoinTrackingEnabled'
+                    ])
+                 && request.resource.data.keys().hasOnly([
+                      'studentId', 'verifierId', 'isPeerSession', 'status',
+                      'requestedAt', 'startPage', 'endPage', 'requiredPages',
+                      'mistakes', 'studentJoinTrackingEnabled',
+                      'cycleId', 'targetAssistantUid', 'targetPeerUid', 'competitionType'
+                    ])
+                 && isCompetitionParticipant(request.auth.uid)
+                 && request.resource.data.startPage is int
+                 && request.resource.data.endPage is int
+                 && request.resource.data.startPage >= compData().startPage
+                 && request.resource.data.endPage <= compData().endPage
+                 && request.resource.data.startPage <= request.resource.data.endPage
+                 && !hasDefaultVerificationRoute()
+                 && hasValidCreateCycle()
+                 && hasNoLegacyTargets()
+                 && (compData().get('verificationType', '') != 'designated' ||
+                     isOptionalUid(compData().get('designatedAssistantId', null)));
+        }
+
+        // ── Update — transition predicates ─────────────────────────
+
+        // Non-transition: mic/mute toggles only
+        function isNonTransitionUpdate() {
+          return request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['isStudentMuted', 'isMicRequested']);
+        }
+
+        // Acceptance delta (shared between new-route and legacy)
+        function isAcceptingDelta() {
+          return resource.data.status == 'pending'
+                 && request.resource.data.status == 'active'
+                 && compData().get('renewalState', null) == null
+                 && request.resource.data.verifierId != ''
+                 && request.resource.data.verifierId == request.auth.uid
+                 && (isAdmin() || isValidUid(request.auth.uid))
+                 && request.resource.data.diff(resource.data).affectedKeys()
+                      .hasAll(['verifierId', 'status', 'startedAt'])
+                 && request.resource.data.diff(resource.data).affectedKeys()
+                      .hasOnly(['verifierId', 'status', 'isPeerSession', 'startedAt']);
+        }
+
+        // New-route assistant acceptance
+        function isAssistantAcceptance() {
+          return request.resource.data.verificationRoute == 'assistants'
+                 && isAcceptingDelta()
+                 && request.resource.data.isPeerSession == false
+                 && request.auth.uid in get(/databases/$(database)/documents/users/$(resource.data.studentId)).data.get('assistants', [])
+                 && (!('targetAssistantUid' in resource.data) || resource.data.targetAssistantUid == null || resource.data.targetAssistantUid == '' || resource.data.targetAssistantUid == request.auth.uid);
+        }
+
+        // New-route peer acceptance
+        function isPeerAcceptance() {
+          return request.resource.data.verificationRoute == 'peers'
+                 && isAcceptingDelta()
+                 && request.resource.data.diff(resource.data).affectedKeys()
+                      .hasAll(['isPeerSession'])
+                 && request.resource.data.isPeerSession == true
+                 && request.auth.uid != resource.data.studentId
+                 && isCompetitionParticipant(request.auth.uid)
+                 && (!('targetPeerUid' in resource.data) || resource.data.targetPeerUid == null || resource.data.targetPeerUid == '' || resource.data.targetPeerUid == request.auth.uid);
+        }
+
+        // Legacy peer acceptance (proves eligibility from competition doc)
+        function isLegacyPeerAcceptanceDelta() {
+          return isAcceptingDelta()
+                 && compData().verificationType == 'peer'
+                 && request.resource.data.diff(resource.data).affectedKeys()
+                      .hasAll(['isPeerSession'])
+                 && request.resource.data.isPeerSession == true
+                 && request.auth.uid in compData().participants
+                 && request.auth.uid != resource.data.studentId;
+        }
+
+        // Legacy designated acceptance (proves designatedAssistantId)
+        function isLegacyDesignatedAcceptanceDelta() {
+          return isAcceptingDelta()
+                 && compData().verificationType == 'designated'
+                 && request.resource.data.isPeerSession == false
+                 && request.auth.uid == compData().designatedAssistantId;
+        }
+
+        // Atomic cancellation delta
+        function isAtomicCancelDelta() {
+          return resource.data.status in ['pending', 'active']
+                 && request.resource.data.status == 'cancelled'
+                 && request.resource.data.cancelledBy == request.auth.uid
+                 && request.resource.data.diff(resource.data).affectedKeys()
+                      .hasAll(['status', 'endedAt', 'cancelledBy'])
+                 && request.resource.data.diff(resource.data).affectedKeys()
+                      .hasOnly(['status', 'endedAt', 'cancelledBy', 'cancelledAt']);
+        }
+
+        // Authorised cancel (pending: student only; active: student or verifier)
+        function canCancel() {
+          return isAtomicCancelDelta()
+                 && ((resource.data.status == 'pending'
+                      && request.auth.uid == resource.data.studentId)
+                     ||
+                     (resource.data.status == 'active'
+                      && (request.auth.uid == resource.data.studentId
+                          || request.auth.uid == resource.data.verifierId)));
+        }
+
+        // Completion delta
+        function isCompletingDelta() {
+          // Completion is written transactionally by completeCompetitionSession,
+          // which validates every page and score with Admin SDK. A client
+          // cannot prove every map value/list item in rules.
+          return false;
+        }
+
+        // studentJoinedAt first-write (student only, once, non-terminal, tracking enabled)
+        function isAddingStudentJoinedAt() {
+          return 'studentJoinedAt' in request.resource.data
+                 && request.auth.uid == resource.data.studentId
+                 && resource.data.get('studentJoinedAt', null) == null
+                  && !(resource.data.status in ['cancelled', 'completed'])
+                 && resource.data.studentJoinTrackingEnabled == true
+                 && request.resource.data.diff(resource.data).affectedKeys()
+                      .hasAll(['studentJoinedAt'])
+                 && request.resource.data.diff(resource.data).affectedKeys()
+                      .hasOnly(['studentJoinedAt']);
+        }
+
+        function isTouchingStudentJoinedAt() {
+          return request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['studentJoinedAt']);
+        }
+
+        // ── Legacy session discriminator (update only) ─────────────
+        function isLegacySession() {
+          return !('verificationRoute' in resource.data)
+                 && !hasDefaultVerificationRoute();
+        }
+
+        function hasValidVerifierUids() {
+          let verifier = resource.data.get('verifierId', '');
+          let assistant = resource.data.get('targetAssistantUid', null);
+          let peer = resource.data.get('targetPeerUid', null);
+          return !hasNoTarget(verifier)
+            ? isValidUid(verifier)
+            : isOptionalUid(assistant) &&
+              isOptionalUid(peer) &&
+              (!isLegacySession() || compData().get('verificationType', '') != 'designated' ||
+               isOptionalUid(compData().get('designatedAssistantId', null)));
+        }
+
+        // ── Allow rules ────────────────────────────────────────────
+        allow read: if isAuthenticated() && (
+          isAdmin() || currentCompetition().creatorId == request.auth.uid ||
+          resource.data.studentId == request.auth.uid ||
+          resource.data.verifierId == request.auth.uid ||
+          // The details tab lists open requests so peers and assistants can
+          // pick one up: anyone who can see the competition may list them.
+          canSeeCompetition(currentCompetition())
+        );
+        // A directed request can be opened before its verifier accepts it.
+        allow get: if isAuthenticated() && resource.data.status == 'pending' && (
+          (resource.data.get('targetAssistantUid', '') == request.auth.uid &&
+           isCurrentAssistant(resource.data.studentId, request.auth.uid)) ||
+          // An untargeted "my assistants" request goes to every current
+          // assistant of the student, who may not see a private competition.
+          // They may open this one request only (get, never list); the
+          // competition and its other sessions stay governed by `read`.
+          (resource.data.get('verificationRoute', '') == 'assistants' &&
+           hasNoTarget(resource.data.get('targetAssistantUid', null)) &&
+           hasNoTarget(resource.data.get('targetPeerUid', null)) &&
+           request.auth.uid != resource.data.studentId &&
+           isCurrentAssistant(resource.data.studentId, request.auth.uid)) ||
+          (resource.data.get('targetPeerUid', '') == request.auth.uid &&
+           request.auth.uid in currentCompetition().participants) ||
+          (currentCompetition().get('verificationType', '') == 'designated' &&
+           currentCompetition().get('designatedAssistantId', '') == request.auth.uid)
+        );
+        allow create: if isAuthenticated() &&
+          hasValidCompetitionType() &&
+          (isAdmin() || isValidUid(request.resource.data.studentId)) && (
+          isCreatingNewRouteSession() || isCreatingLegacySession()
+        );
+        allow update: if isAuthenticated() && (
+          // Keep verifier cancellation available for malformed legacy records.
+          (canCancel() && (!isValidUid(resource.data.studentId) ||
+            hasDefaultVerificationRoute() || isLegacySession())) ||
+          ((isAdmin() || isValidUid(resource.data.studentId)) && (
+
+          // ── New-route transitions ────────────────────────────────
+          (hasDefaultVerificationRoute() && (
+
+            // Assistant acceptance
+            (resource.data.verificationRoute == 'assistants'
+             && isAssistantAcceptance())
+
+            ||
+
+            // Peer acceptance
+            (resource.data.verificationRoute == 'peers'
+             && isPeerAcceptance())
+
+          )) ||
+
+          // ── Legacy transitions ───────────────────────────────────
+          (isLegacySession() && (
+
+            // Legacy peer acceptance
+            isLegacyPeerAcceptanceDelta()
+
+            ||
+
+            // Legacy designated acceptance
+            isLegacyDesignatedAcceptanceDelta()
+
+          )) ||
+
+          // ── Non-transition (mic/mute) ────────────────────────────
+          (isNonTransitionUpdate() &&
+            (isAdmin() || (isValidUid(request.auth.uid) && hasValidVerifierUids())) && (
+            request.auth.uid == resource.data.studentId ||
+            request.auth.uid == resource.data.verifierId ||
+            request.auth.uid == compData().creatorId ||
+            isAdmin()
+          )) ||
+
+          // ── studentJoinedAt first-write ──────────────────────────
+          (isAddingStudentJoinedAt() && (isAdmin() || hasValidVerifierUids()))
+          ))
+        );
+        allow delete: if isAuthenticated() && (
+          request.auth.uid == resource.data.studentId ||
+          request.auth.uid == resource.data.verifierId ||
+          request.auth.uid == compData().creatorId ||
+          isAdmin()
+        );
+
+        // رسائل دردشة الجلسة داخل المنافسة
+        match /messages/{messageId} {
+          function canSendChat() {
+            let session = getAfter(/databases/$(database)/documents/competitions/$(competitionId)/sessions/$(sessionId)).data;
+            let studentUid = session.get('studentId', '');
+            let verifierUid = session.get('verifierId', '');
+            let creatorUid = get(/databases/$(database)/documents/competitions/$(competitionId)).data.get('creatorId', '');
+            return session.get('status', '') == 'active' &&
+              (request.auth.uid == studentUid || request.auth.uid == verifierUid ||
+                    request.auth.uid == creatorUid || isAdmin()) && hasAcceptedChatTerms() &&
+              chatContactAllowed(studentUid) && chatContactAllowed(verifierUid) && chatContactAllowed(creatorUid);
+          }
+          allow read: if isAuthenticated() && canReadChat() && (
+            request.auth.uid == get(/databases/$(database)/documents/competitions/$(competitionId)/sessions/$(sessionId)).data.studentId ||
+            request.auth.uid == get(/databases/$(database)/documents/competitions/$(competitionId)/sessions/$(sessionId)).data.verifierId ||
+            request.auth.uid == get(/databases/$(database)/documents/competitions/$(competitionId)).data.creatorId ||
+            isAdmin()
+          );
+          allow create: if isAuthenticated() && validChatMessage() && canSendChat();
+          allow update, delete: if false;
+        }
+      }
+
+      // تتبع تقدم المشاركين (completedPages, progressPercent)
+      match /progress/{userId} {
+        allow read: if isAuthenticated() && (
+          isAdmin() || canSeeCompetition(currentCompetition())
+        );
+
+        function isInitialProgress(competition) {
+          let progress = request.resource.data;
+          let cycle = competition.get('cycleId', null);
+          return progress.keys().hasOnly([
+              'studentId', 'completedPages', 'progressPercent', 'lastUpdated',
+              'rank', 'vocalPagesCount', 'visualPagesCount', 'rankScore',
+              'completedCount', 'rankTieAt', 'cycleId'
+            ]) &&
+            progress.get('studentId', userId) == userId &&
+            progress.completedPages == [] &&
+            progress.progressPercent == 0 && progress.rankScore == 0 &&
+            progress.completedCount == 0 &&
+            progress.vocalPagesCount == 0 && progress.visualPagesCount == 0 &&
+            progress.rank is int && progress.rank >= 1 &&
+            progress.rank <= competition.participants.size() &&
+            progress.lastUpdated is timestamp &&
+            progress.cycleId == (cycle == null ? competitionId : cycle) &&
+            progress.rankTieAt == request.time;
+        }
+
+        function isAssignedCompetitionStudent() {
+          return get(/databases/$(database)/documents/users/$(userId)).data.get('assistants', []).hasAny([compData().creatorId]);
+        }
+
+        function canCreateInitialProgress() {
+          let competition = compData();
+          return competition.get('renewalState', null) == null &&
+            userId in competition.participants &&
+            isInitialProgress(competition) &&
+            (isAdmin() || hasValidUids(request.auth.uid, userId)) &&
+            (request.auth.uid == userId ||
+             (request.auth.uid == competition.creatorId && isAssignedCompetitionStudent()));
+        }
+        function isValidSelfReadingUpdate() {
+          let oldPages = resource.data.get('completedPages', []);
+          let newPages = request.resource.data.get('completedPages', []);
+          let total = compData().endPage - compData().startPage + 1;
+          let percent = newPages.size() * 100.0 / total;
+          return compData().type == 'recitation' && (isAdmin() || isValidUid(userId)) &&
+            compData().get('status', 'active') == 'active' &&
+            compData().get('renewalState', null) == null &&
+            compData().get('isRewarded', false) == false && request.auth.uid == userId &&
+            isCompetitionParticipant(userId) && total > 0 &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'completedPages', 'progressPercent', 'rankScore', 'completedCount',
+              'rankTieAt', 'lastUpdated', 'lastReadingType',
+              'vocalPagesCount', 'visualPagesCount', 'cycleId'
+            ]) &&
+            oldPages is list && newPages is list && newPages.hasAll(oldPages) &&
+            newPages.size() <= total &&
+            newPages.toSet().size() == newPages.size() &&
+            request.resource.data.progressPercent is number &&
+            request.resource.data.progressPercent >= 0 &&
+            request.resource.data.progressPercent <= 100 &&
+            request.resource.data.progressPercent >= percent - 0.0000001 &&
+            request.resource.data.progressPercent <= percent + 0.0000001 &&
+            request.resource.data.get('rankScore', -1) >= percent - 0.0000001 &&
+            request.resource.data.get('rankScore', -1) <= percent + 0.0000001 &&
+            request.resource.data.get('completedCount', -1) == newPages.size() &&
+            request.resource.data.get('rankTieAt', null) is timestamp &&
+            request.resource.data.get('rankTieAt', null) == request.time &&
+            request.resource.data.get('cycleId', compData().get('cycleId', '')) == compData().get('cycleId', '');
+        }
+
+        // Private creation seeds progress on the server. Direct joining and
+        // progress setup for existing competitions still use these rules.
+        allow create: if isAuthenticated() && canCreateInitialProgress();
+
+        // Hifz accreditation is written by completeCompetitionSession after
+        // validating the assigned verifier, session and cycle server-side.
+        allow update: if false;
+
+        // الحذف: المشرف أو منشئ المنافسة عند التجديد أو الحذف
+        allow delete: if isAuthenticated() && (
+          request.auth.uid == compData().creatorId ||
+          isAdmin()
+        );
+      }
+
+      // دعوات المنافسة (invitations)
+      match /invitations/{invitationId} {
+        allow read: if isAuthenticated() && (
+          isAdmin() || currentCompetition().creatorId == request.auth.uid ||
+          resource.data.invitedUid == request.auth.uid
+        );
+        allow create: if isAuthenticated() && (
+          (request.auth.uid == compData().creatorId &&
+           hasValidUids(request.auth.uid, request.resource.data.invitedUid)) ||
+          isAdmin()
+        );
+        allow update: if isAuthenticated() && (
+          isAdmin() ||
+          (request.auth.uid == resource.data.invitedUid &&
+           request.resource.data.invitedUid == resource.data.invitedUid &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+           resource.data.status == 'pending' &&
+           (request.resource.data.status == 'rejected' ||
+            (request.resource.data.status == 'accepted' &&
+             hasValidUids(compData().creatorId, resource.data.invitedUid))))
+        );
+        allow delete: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/competitions/$(competitionId)).data.creatorId ||
+          isAdmin()
+        );
+      }
+    }
+  }
+}

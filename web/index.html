@@ -1,0 +1,516 @@
+<!DOCTYPE html><html><head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="ميدان التنافس في القرآن والسنة">
+  
+  <!-- Open Graph Meta Tags for WhatsApp/Facebook/Twitter Sharing -->
+  <meta property="og:title" content="سابقون | Sabiqoon">
+  <meta property="og:description" content="ميدان التنافس في القرآن والسنة">
+  <meta property="og:image" content="https://sabiqoon.web.app/icons/sabiqoon-share.png">
+  <meta property="og:url" content="https://sabiqoon.web.app/">
+  <meta property="og:type" content="website">
+  <!-- Cache Buster Meta Tags -->
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+
+  <!-- Canonical application origin: one public app origin; obsolete Firebase Hosting aliases navigate to it. -->
+  <script id="canonical-origin-guard">
+    (function () {
+      var CANONICAL_ORIGIN = 'https://sabiqoon.web.app';
+      var LEGACY_HOSTS = [
+        'sabiqoon.firebaseapp.com',
+        'shaikhyv2.web.app',
+        'shaikhyv2.firebaseapp.com',
+        'shaikhy.web.app',
+        'shaikhy.firebaseapp.com',
+        'shaekhy.web.app',
+        'shaekhy.firebaseapp.com',
+        'your-firebase-project.web.app',
+        'your-firebase-project.firebaseapp.com'
+      ];
+      var host = String(window.location.hostname || '').toLowerCase();
+      if (LEGACY_HOSTS.indexOf(host) === -1) return;
+      if (window.location.pathname.indexOf('/__/') === 0) return;
+      window.location.replace(
+        CANONICAL_ORIGIN + window.location.pathname + window.location.search + window.location.hash
+      );
+    })();
+  </script>
+
+  <!-- Configure Auth Emulator before FlutterFire restores browser auth state.
+       This exact origin is reserved for the local emulator runner. -->
+  <script id="local-auth-emulator-bootstrap">
+    (function () {
+      var localOrigin = window.location;
+      if (localOrigin.protocol !== 'http:' ||
+          (localOrigin.hostname !== 'localhost' && localOrigin.hostname !== '127.0.0.1') ||
+          localOrigin.port !== '58529') return;
+      try {
+        window.sessionStorage.setItem(
+          '[DEFAULT]-firebaseEmulatorOrigin',
+          'http://127.0.0.1:19099'
+        );
+      } catch (error) {
+        console.error('[Sabiqoon local test] Could not configure Auth Emulator storage:', error);
+      }
+    })();
+  </script>
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="سابقون">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png">
+
+  <title>سابقون | Sabiqoon</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    body {
+      /* Prevents pull-to-refresh on mobile browsers */
+      overscroll-behavior-y: none;
+      -webkit-overflow-scrolling: touch;
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background-color: #f7f9fa; /* Matches app background */
+    }
+  </style>
+  <style id="splash-screen-style">
+    html {
+      height: 100%
+    }
+
+    body {
+      margin: 0;
+      min-height: 100%;
+      background-color: #0a0f11;
+          background-size: 100% 100%;
+    }
+
+    .center {
+      margin: 0;
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      -ms-transform: translate(-50%, -50%);
+      transform: translate(-50%, -50%);
+      width: min(72vw, 320px);
+      height: auto;
+      max-height: 72vh;
+      object-fit: contain;
+    }
+
+    .contain {
+      display:block;
+      width:100%; height:100%;
+      object-fit: contain;
+    }
+
+    .stretch {
+      display:block;
+      width:100%; height:100%;
+    }
+
+    .cover {
+      display:block;
+      width:100%; height:100%;
+      object-fit: cover;
+    }
+
+    .bottom {
+      position: absolute;
+      bottom: 0;
+      left: 50%;
+      -ms-transform: translate(-50%, 0);
+      transform: translate(-50%, 0);
+    }
+
+    .bottomLeft {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+    }
+
+    .bottomRight {
+      position: absolute;
+      bottom: 0;
+      right: 0;
+    }
+  </style>
+  <script id="splash-screen-script">
+    function removeSplashFromWeb() {
+      document.getElementById("splash")?.remove();
+      document.getElementById("splash-branding")?.remove();
+      document.body.style.background = "transparent";
+    }
+  </script>
+</head>
+<body>
+  <picture id="splash">
+      <img class="center" aria-hidden="true" src="splash/img/sabiqoon-logo.png" alt="">
+  </picture>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.min.mjs" type="module"></script>
+  <script type="module">
+  var { pdfjsLib } = globalThis;
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.worker.mjs';
+
+  var pdfRenderOptions = {
+    cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/cmaps/',
+    cMapPacked: true,
+  }
+  </script>
+  <!--
+    You can customize the "flutter_bootstrap.js" script.
+    This is useful to provide a custom configuration to the Flutter loader
+    or to give the user feedback during the initialization process.
+
+    For more details:
+    * https://docs.flutter.dev/platform-integration/web/initialization
+  -->
+  <script id="firebase-messaging-registration">
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        var localTrialOrigin = location.protocol === 'http:' &&
+          (location.hostname === 'localhost' || location.hostname === '127.0.0.1') &&
+          location.port === '58529';
+        if (localTrialOrigin) {
+          navigator.serviceWorker.getRegistrations().then(function(registrations) {
+            registrations.forEach(function(registration) {
+              if (registration.scope !== location.origin + '/') return;
+              var workers = [
+                registration.installing,
+                registration.waiting,
+                registration.active,
+              ];
+              var hasMessagingWorker = workers.some(function(worker) {
+                if (!worker || typeof worker.scriptURL !== 'string') return false;
+                var workerUrl;
+                try { workerUrl = new URL(worker.scriptURL); } catch (error) { return false; }
+                return workerUrl.origin === location.origin &&
+                  workerUrl.pathname === '/firebase-messaging-sw.js';
+              });
+              if (hasMessagingWorker && typeof registration.unregister === 'function') {
+                registration.unregister();
+              }
+            });
+          }).catch(function(err) {
+            console.warn('[Sabiqoon local test] Could not remove stale messaging worker:', err);
+          });
+          setTimeout(removeSplashFromWeb, 2500);
+          return;
+        }
+        try {
+          navigator.serviceWorker.register('/firebase-messaging-sw.js')
+            .catch(function(err) {
+              console.warn('ServiceWorker registration bypassed by browser tracking prevention:', err);
+            });
+        } catch (e) {
+          console.warn('ServiceWorker error:', e);
+        }
+        setTimeout(removeSplashFromWeb, 2500);
+      });
+    } else {
+      window.addEventListener('load', function () {
+        setTimeout(removeSplashFromWeb, 2500);
+      });
+    }
+  </script>
+
+  <script src="voice_level_meter.js"></script>
+  <!-- Cache Buster for Flutter Web -->
+  <script>
+    var cacheBuster = "?v=" + new Date().getTime();
+    var script = document.createElement("script");
+    script.src = "flutter_bootstrap.js" + cacheBuster;
+    script.async = true;
+    document.body.appendChild(script);
+  </script>
+
+
+  <!-- Floating Update Banner -->
+  <div id="update-banner" style="
+    position: fixed;
+    top: -100px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 90%;
+    max-width: 450px;
+    background: rgba(13, 148, 136, 0.95);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: white;
+    padding: 14px 24px;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    z-index: 999999;
+    font-family: 'Tajawal', sans-serif;
+    font-size: 15px;
+    transition: top 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    direction: rtl;
+    box-sizing: border-box;
+  ">
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <span style="font-size: 18px;">✨</span>
+      <span>يتوفر تحديث جديد للتطبيق مع إصلاحات هامة!</span>
+    </div>
+    <button id="update-button" style="
+      background: white;
+      color: #0d9488;
+      border: none;
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: bold;
+      font-family: 'Tajawal', sans-serif;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
+      transition: all 0.2s ease;
+      white-space: nowrap;
+    " onmouseover="this.style.transform='scale(1.05)'" onmouseout="this.style.transform='scale(1)'">
+      تحديث الآن
+    </button>
+  </div>
+
+  <!-- Service Worker Auto-Update & Cache Buster Script -->
+  <script>
+    (function() {
+      if (!('serviceWorker' in navigator)) return;
+      if (location.protocol === 'http:' &&
+          (location.hostname === 'localhost' || location.hostname === '127.0.0.1') &&
+          location.port === '58529') return;
+
+      var RELOAD_TIMEOUT_MS = 8000;
+      var LABEL_UPDATE = 'تحديث الآن';
+      var LABEL_BUSY = 'جارٍ التحديث...';
+      var LABEL_RETRY = 'إعادة المحاولة';
+
+      var banner = null;
+      var button = null;
+      var busy = false;
+      var reloaded = false;
+      var shownWorker = null;
+      var pendingListener = null;
+      var pendingTimer = null;
+      var processedRegistrations = new WeakSet();
+      var watchedWorkers = new WeakSet();
+
+      function rootScope() {
+        return location.origin + '/';
+      }
+
+      // نقبل فقط تسجيلات الـ scope الجذري للمصدر الحالي وبأحد سكربتات التطبيق المعروفة.
+      function isManagedScript(scriptURL) {
+        if (typeof scriptURL !== 'string') return false;
+        if (scriptURL.indexOf(location.origin + '/') !== 0) return false;
+        var path = scriptURL.slice(location.origin.length).split('?')[0].split('#')[0];
+        return path === '/firebase-messaging-sw.js' || path === '/flutter_service_worker.js';
+      }
+
+      function isManagedRegistration(registration) {
+        if (!registration) return false;
+        if (registration.scope !== rootScope()) return false;
+        var worker = registration.installing || registration.waiting || registration.active;
+        return !!worker && isManagedScript(worker.scriptURL);
+      }
+
+      function getBanner() {
+        if (!banner) banner = document.getElementById('update-banner');
+        return banner;
+      }
+
+      function getButton() {
+        if (!button) button = document.getElementById('update-button');
+        return button;
+      }
+
+      function setButtonState(label, disabled) {
+        var btn = getButton();
+        if (!btn) return;
+        btn.textContent = label;
+        btn.disabled = !!disabled;
+        btn.style.opacity = disabled ? '0.6' : '1';
+        btn.style.cursor = disabled ? 'default' : 'pointer';
+      }
+
+      function cleanupPending() {
+        if (pendingTimer !== null) {
+          clearTimeout(pendingTimer);
+          pendingTimer = null;
+        }
+        if (pendingListener) {
+          navigator.serviceWorker.removeEventListener('controllerchange', pendingListener);
+          pendingListener = null;
+        }
+      }
+
+      function reloadOnce() {
+        if (reloaded) return;
+        reloaded = true;
+        window.location.reload();
+      }
+
+      function failUpdate() {
+        cleanupPending();
+        busy = false;
+        setButtonState(LABEL_RETRY, false);
+      }
+
+      function finishUpdate() {
+        cleanupPending();
+        reloadOnce();
+      }
+
+      // تنفيذ التحديث عند ضغط المستخدم فقط. لا reload قبل تأكيد تحكّم العامل المختار.
+      function startUpdate(worker) {
+        if (busy) return;
+        if (!worker) return;
+
+        var serviceWorker = navigator.serviceWorker;
+        busy = true;
+        setButtonState(LABEL_BUSY, true);
+
+        // العامل المختار يتحكم بالصفحة بالفعل: ضغطة صريحة = تحديث واحد فقط.
+        if (worker.state === 'activated' && serviceWorker.controller === worker) {
+          finishUpdate();
+          return;
+        }
+
+        pendingListener = function() {
+          if (serviceWorker.controller !== worker) return; // تحكّم غير متعلق بهذا العامل
+          finishUpdate();
+        };
+        // التسجيل قبل إرسال الرسالة حتى لا تُفقد الحادثة.
+        serviceWorker.addEventListener('controllerchange', pendingListener);
+
+        pendingTimer = setTimeout(function() {
+          pendingTimer = null;
+          console.warn('[ShaikhyApp] SW activation timed out; asking user to retry.');
+          failUpdate();
+        }, RELOAD_TIMEOUT_MS);
+
+        try {
+          if (typeof worker.postMessage === 'function') {
+            worker.postMessage({ action: 'skipWaiting' });
+            worker.postMessage({ type: 'SKIP_WAITING' });
+          }
+        } catch (err) {
+          console.warn('[ShaikhyApp] SW activation message failed:', err);
+          failUpdate();
+        }
+      }
+
+      function showUpdateBanner(worker) {
+        if (!worker) return;
+        // لا نعرض التحديث تلقائيًا في أول تثبيت للعامل حيث لا توجد نسخة تحكم سابقة.
+        if (!navigator.serviceWorker.controller) return;
+        if (worker === navigator.serviceWorker.controller) return;
+        if (busy) return;
+        var el = getBanner();
+        if (!el) return;
+
+        shownWorker = worker;
+        el.style.display = 'flex';
+        setTimeout(function() {
+          el.style.top = '20px';
+        }, 100);
+
+        var btn = getButton();
+        if (btn) {
+          setButtonState(LABEL_UPDATE, false);
+          btn.onclick = function() {
+            startUpdate(shownWorker);
+          };
+        }
+      }
+
+      function watchWorker(worker) {
+        if (!worker) return;
+        if (worker.state === 'installed' || worker.state === 'activated') {
+          showUpdateBanner(worker);
+          return;
+        }
+        if (watchedWorkers.has(worker)) return;
+        watchedWorkers.add(worker);
+        worker.addEventListener('statechange', function onStateChange() {
+          if (worker.state !== 'installed') return;
+          worker.removeEventListener('statechange', onStateChange);
+          showUpdateBanner(worker);
+        });
+      }
+
+      function processRegistration(registration) {
+        if (!isManagedRegistration(registration)) return;
+        // نثبت مستمع updatefound مرة واحدة لكل تسجيل، حتى لو ظهر بعد الفحص الأول.
+        if (!processedRegistrations.has(registration)) {
+          processedRegistrations.add(registration);
+          registration.addEventListener('updatefound', function() {
+            watchWorker(registration.installing);
+          });
+        }
+        // قد يكون العامل مثبتًا/قيد التثبيت قبل تسجيل مستمع updatefound.
+        var candidate = registration.waiting || registration.installing;
+        if (candidate) watchWorker(candidate);
+      }
+
+      // التشغيل الفوري عند تحميل الصفحة.
+      navigator.serviceWorker.getRegistrations().then(function(registrations) {
+        if (!registrations) return;
+        for (var i = 0; i < registrations.length; i++) {
+          processRegistration(registrations[i]);
+        }
+      }).catch(function(err) {
+        console.warn('[ShaikhyApp] SW registration scan failed:', err);
+      });
+
+      // فحص دوري ديناميكي كل 60 ثانية بدون الاحتفاظ بمرجع قديم في الـ Closure.
+      setInterval(function() {
+        navigator.serviceWorker.getRegistrations().then(function(registrations) {
+          if (!registrations) return;
+          for (var i = 0; i < registrations.length; i++) {
+            var reg = registrations[i];
+            if (!isManagedRegistration(reg)) continue;
+            // تسجيلات ظهرت بعد الفحص الأول تحتاج مستمع updatefound قبل update().
+            processRegistration(reg);
+            try {
+              var pending = reg.update();
+              if (pending && typeof pending.catch === 'function') {
+                pending.catch(function(err) {
+                  console.warn('[ShaikhyApp] SW update check failed:', err);
+                });
+              }
+            } catch (e) {
+              console.warn('[ShaikhyApp] SW update check failed:', e);
+            }
+          }
+        }).catch(function() {});
+      }, 60000);
+    })();
+  </script>
+
+</body></html>
