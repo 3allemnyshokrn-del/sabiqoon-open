@@ -35,21 +35,9 @@
 | `firestore.rules` | قواعد الصلاحيات |
 | `test` و`functions/test` | الاختبارات |
 
-## التشغيل محليًا
+## للاطلاع فقط
 
-المتطلبات: Flutter (Dart 3.11.5 أو أحدث)، وNode.js 22، وJava 21، وFirebase CLI، وPython، على Windows.
-
-</div>
-
-```powershell
-flutter pub get
-npm --prefix functions ci
-powershell -ExecutionPolicy Bypass -File .\scripts\run-local-emulators.ps1
-```
-
-<div dir="rtl">
-
-يعمل التطبيق بعدها على `http://localhost:58529` ببيانات تجريبية ومحاكيات محلية فقط. بناء أندرويد يحتاج ملف `google-services.json` من مشروع Firebase خاص بك.
+هذه النسخة لقراءة الكود ومراجعته، وليست معدّة للتشغيل، ولذلك لا نقدّم خطوات تشغيل أو دعمًا لها. لتجربة التطبيق نفسه استخدم https://sabiqoon.web.app، أو اطلب دعوة نسخة أندرويد ممن دعاك للمراجعة.
 
 ## المساهمة
 
